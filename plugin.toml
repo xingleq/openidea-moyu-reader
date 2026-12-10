@@ -1,0 +1,32 @@
+id = "xingleq.chapter-reader"
+name = "MoYu Reader"
+version = "0.3.2"
+description = "Read local TXT and EPUB with chapter scrolling, footnotes, private highlights, and notes."
+authors = ["xingleq"]
+license = "MIT"
+icon = "icon.svg"
+icon-dark = "icon-dark.svg"
+categories = ["tools"]
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:reader", "on-command:*"]
+
+[capabilities]
+required = ["storage"]
+
+[[contributes.views]]
+id = "reader"
+title = "MoYu Reader"
+location = "right"
+web = "web/index.html"
+icon = "icon.svg"
+
+[[contributes.commands]]
+id = "boss-toggle"
+title = "MoYu Reader: Toggle Boss Key"
+category = "MoYu Reader"
+
+[[contributes.keymaps]]
+command = "boss-toggle"
+key = "Ctrl+Alt+R"
+mac = "Meta+Alt+R"
