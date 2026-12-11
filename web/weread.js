@@ -227,12 +227,25 @@ async function ensureWeReadReviews(bookId, chapterUid = 0, force = false) {
   return data;
 }
 
+function isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq) {
+  return Boolean(
+    wereadActive &&
+    book &&
+    book.identity === activeIdentity &&
+    chapterIndex === activeChapter &&
+    currentWeReadBind()?.bookId === expectedBookId &&
+    seq === wereadLoadSeq
+  );
+}
+
 function onBookLoadedForWeRead() {
+  wereadLoadSeq++;
   currentWeReadMatches = [];
   updateWeReadButton();
 }
 
 function syncWeReadForChapter() {
+  const seq = ++wereadLoadSeq;
   currentWeReadMatches = [];
   if (!wereadActive || !book) return;
   const bind = currentWeReadBind();
@@ -248,9 +261,9 @@ function syncWeReadForChapter() {
   }
   const activeIdentity = book.identity;
   const activeChapter = chapterIndex;
-  const seq = ++wereadLoadSeq;
-  void ensureWeReadBestMarks(bind.bookId).then(data => {
-    if (!wereadActive || !book || book.identity !== activeIdentity || chapterIndex !== activeChapter || seq !== wereadLoadSeq) return;
+  const expectedBookId = bind.bookId;
+  void ensureWeReadBestMarks(expectedBookId).then(data => {
+    if (!isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq)) return;
     currentWeReadMatches = matchWeReadMarksForChapter(
       content.textContent,
       book.chapters[chapterIndex]?.title,
@@ -258,7 +271,7 @@ function syncWeReadForChapter() {
     );
     paintAnnotations();
   }).catch(error => {
-    if (seq !== wereadLoadSeq) return;
+    if (!isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq)) return;
     showStatus(isPermissionDeniedError(error)
       ? "未授予微信读书联网权限，请在设置中打开权限设置开启 net:weread.qq.com。"
       : "拉取微信读书热门划线失败：" + error.message);
@@ -296,13 +309,19 @@ function openWeReadBindPanel() {
     refreshBtn.addEventListener("click", async () => {
       refreshBtn.disabled = true;
       status.textContent = "正在刷新热门划线…";
+      const activeIdentity = activeBook.identity;
+      const activeChapter = chapterIndex;
+      const expectedBookId = bind.bookId;
+      const seq = ++wereadLoadSeq;
       try {
-        const data = await ensureWeReadBestMarks(bind.bookId, true);
-        if (book?.identity === activeBook.identity) {
+        const data = await ensureWeReadBestMarks(expectedBookId, true);
+        if (isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq)) {
           currentWeReadMatches = matchWeReadMarksForChapter(content.textContent, book.chapters[chapterIndex]?.title, data);
           paintAnnotations();
+          status.textContent = `已刷新：全书 ${data.items?.length ?? 0} 条热门划线，本章匹配 ${currentWeReadMatches.length} 处。`;
+        } else {
+          status.textContent = `已刷新缓存：全书 ${data.items?.length ?? 0} 条热门划线。`;
         }
-        status.textContent = `已刷新：全书 ${data.items?.length ?? 0} 条热门划线，本章匹配 ${currentWeReadMatches.length} 处。`;
       } catch (error) {
         status.textContent = isPermissionDeniedError(error) ? "未授予 net:weread.qq.com 权限。" : error.message;
         if (isPermissionDeniedError(error)) renderPermissionButton(controls, status);
@@ -313,9 +332,12 @@ function openWeReadBindPanel() {
       try {
         await rpc("weread-bind", { book: activeBook.identity, value: null });
         wereadBinds.delete(activeBook.identity);
-        currentWeReadMatches = [];
-        updateWeReadButton();
-        paintAnnotations();
+        if (book?.identity === activeBook.identity) {
+          wereadLoadSeq++;
+          currentWeReadMatches = [];
+          updateWeReadButton();
+          paintAnnotations();
+        }
         openWeReadBindPanel();
       } catch (error) {
         status.textContent = error.message;
@@ -376,17 +398,23 @@ function openWeReadBindPanel() {
           try {
             await rpc("weread-bind", { book: activeBook.identity, value: nextBind });
             wereadBinds.set(activeBook.identity, nextBind);
+            if (book?.identity !== activeBook.identity) {
+              status.textContent = `已为「${activeBook.title}」绑定「${item.title}」。`;
+              if (panel.open) panel.close();
+              return;
+            }
             wereadActive = true;
             updateWeReadButton();
+            const activeChapter = chapterIndex;
+            const seq = ++wereadLoadSeq;
             const marksData = await ensureWeReadBestMarks(item.bookId);
-            if (book?.identity === activeBook.identity) {
-              currentWeReadMatches = matchWeReadMarksForChapter(
-                content.textContent,
-                book.chapters[chapterIndex]?.title,
-                marksData,
-              );
-              paintAnnotations();
-            }
+            if (!isWeReadContextCurrent(activeBook.identity, activeChapter, item.bookId, seq)) return;
+            currentWeReadMatches = matchWeReadMarksForChapter(
+              content.textContent,
+              book.chapters[chapterIndex]?.title,
+              marksData,
+            );
+            paintAnnotations();
             status.textContent = `已绑定「${item.title}」，全书 ${marksData.items?.length ?? 0} 条热门划线，本章命中 ${currentWeReadMatches.length} 处。`;
             if (panel.open) panel.close();
           } catch (error) {
@@ -419,7 +447,9 @@ function openWeReadBindPanel() {
 async function toggleWeReadMode() {
   if (!book) return;
   await ready;
+  if (!book) return;
   if (wereadActive) {
+    wereadLoadSeq++;
     wereadActive = false;
     currentWeReadMatches = [];
     if (typeof hideMarkPopover === "function") hideMarkPopover();
@@ -433,11 +463,16 @@ async function toggleWeReadMode() {
     openWeReadBindPanel();
     return;
   }
+  const activeIdentity = book.identity;
+  const activeChapter = chapterIndex;
+  const expectedBookId = bind.bookId;
+  const seq = ++wereadLoadSeq;
   wereadActive = true;
   updateWeReadButton();
   showStatus(`正在加载「${bind.title}」微信读书热门划线…`);
   try {
-    const data = await ensureWeReadBestMarks(bind.bookId);
+    const data = await ensureWeReadBestMarks(expectedBookId);
+    if (!isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq)) return;
     currentWeReadMatches = matchWeReadMarksForChapter(
       content.textContent,
       book.chapters[chapterIndex]?.title,
@@ -446,6 +481,7 @@ async function toggleWeReadMode() {
     paintAnnotations();
     showStatus(`微信读书书友模式已开启：本章匹配 ${currentWeReadMatches.length} 处热门划线。`);
   } catch (error) {
+    if (!isWeReadContextCurrent(activeIdentity, activeChapter, expectedBookId, seq)) return;
     wereadActive = false;
     updateWeReadButton();
     showStatus(isPermissionDeniedError(error)
