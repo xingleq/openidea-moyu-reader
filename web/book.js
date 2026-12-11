@@ -93,7 +93,14 @@
       title = line[0].trim();
     }
     chapters.push({ title, start, end: source.length });
-    return { title: name, kind: "txt", chapters, render(chapter, interactive = true) {
+    let totalChars = 0;
+    const chapterStarts = [];
+    for (const chapter of chapters) {
+      chapterStarts.push(totalChars);
+      chapter.charCount = chapter.end - chapter.start;
+      totalChars += chapter.charCount;
+    }
+    return { title: name, kind: "txt", chapters, totalChars, chapterStarts, render(chapter, interactive = true) {
       const text = source.slice(chapter.start, chapter.end);
       return interactive ? numberedNotes(text) : document.createTextNode(text);
     } };

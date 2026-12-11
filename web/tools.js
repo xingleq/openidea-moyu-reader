@@ -10,6 +10,8 @@ let ticket = ticketSeed;
 let shelf = [];
 let annotations = [];
 let lastFocus;
+let pickingFile = false;
+
 const fonts = {
   system: ["系统默认", "system-ui, sans-serif"],
   "ide-ui": ["跟随 OpenIDEA 界面字体", "var(--openidea-font-ui, system-ui), sans-serif"],
@@ -20,8 +22,60 @@ const fonts = {
   mono: ["等宽", '"Consolas", "Microsoft YaHei", monospace'],
   custom: ["自定义系统字体", "system-ui, sans-serif"],
 };
+const camouflageTemplates = {
+  code: ["代码片段（TypeScript）", [
+    [["kw", "export function"], ["", " groupBy<T, K>(items: "], ["kw", "readonly"], ["", " T[], keyOf: (item: T) => K) {"]],
+    [["", "  "], ["kw", "const"], ["", " groups = "], ["kw", "new"], ["", " Map<K, T[]>();"]],
+    [["", ""]],
+    [["", "  "], ["kw", "for"], ["", " ("], ["kw", "const"], ["", " item "], ["kw", "of"], ["", " items) {"]],
+    [["", "    "], ["kw", "const"], ["", " key = keyOf(item);"]],
+    [["", "    "], ["kw", "const"], ["", " values = groups.get(key) ?? [];"]],
+    [["", "    values.push(item);"]],
+    [["", "    groups.set(key, values);"]],
+    [["", "  }"]],
+    [["", ""]],
+    [["", "  "], ["kw", "return"], ["", " groups;"]],
+    [["", "}"]],
+  ]],
+  log: ["构建日志（Maven / Test）", [
+    [["kw", "[INFO]"], ["", " Scanning for projects..."]],
+    [["kw", "[INFO]"], ["", " --- compiler:3.13.0:compile (default-compile) ---"]],
+    [["muted", "[INFO] Nothing to compile - all classes are up to date."]],
+    [["kw", "[INFO]"], ["", " --- surefire:3.2.5:test (default-test) ---"]],
+    [["", "Running com.service.cache.IndexPartitionTest"]],
+    [["", "Tests run: 18, Failures: 0, Errors: 0, Skipped: 0 - Time elapsed: 0.412 s"]],
+    [["", "Running com.service.sync.StateSnapshotTest"]],
+    [["", "Tests run: 11, Failures: 0, Errors: 0, Skipped: 0 - Time elapsed: 0.287 s"]],
+    [["", ""]],
+    [["kw", "[INFO]"], ["", " BUILD SUCCESS"]],
+    [["muted", "[INFO] Total time: 1.842 s"]],
+  ]],
+  json: ["配置快照（JSON）", [
+    [["", "{"]],
+    [["", "  "], ["kw", "\"service\""], ["", ": \"indexer-worker\","]],
+    [["", "  "], ["kw", "\"status\""], ["", ": \"healthy\","]],
+    [["", "  "], ["kw", "\"workers\""], ["", ": { "], ["kw", "\"active\""], ["", ": 4, "], ["kw", "\"queued\""], ["", ": 0 },"]],
+    [["", "  "], ["kw", "\"cache\""], ["", ": {"]],
+    [["", "    "], ["kw", "\"hitRatio\""], ["", ": 0.942,"]],
+    [["", "    "], ["kw", "\"entries\""], ["", ": 12480"]],
+    [["", "  },"]],
+    [["", "  "], ["kw", "\"uptimeSeconds\""], ["", ": 86412"]],
+    [["", "}"]],
+  ]],
+};
 const defaultKey = /Mac/.test(navigator.platform) ? "Meta+Alt+R" : "Ctrl+Alt+R";
-const defaults = { size: 17, color: null, line: 1.8, font: "system", customFont: "", key: defaultKey };
+const defaults = {
+  size: 17,
+  color: null,
+  line: 1.8,
+  font: "system",
+  customFont: "",
+  key: defaultKey,
+  camouflage: "code",
+  autoBossOnBlur: false,
+  autoHideToolbar: false,
+  wereadShowCount: true,
+};
 let config = { ...defaults };
 
 function make(tag, label, className) {
@@ -32,18 +86,24 @@ function make(tag, label, className) {
   return el;
 }
 
-function rpc(op, fields = {}) {
-  if (!BRIDGE?.postMessage) return Promise.reject(new Error("书架存储仅在 OpenIDEA 内可用。"));
+function rpc(op, fields = {}, timeoutMs = 15000) {
+  if (!BRIDGE?.postMessage) return Promise.reject(new Error("该功能仅在 OpenIDEA 插件环境内可用。"));
   const id = ++ticket;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(new Error("阅读器数据保存或读取超时。"));
-    }, 10000);
+      reject(new Error("操作超时，请稍后重试。"));
+    }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
     BRIDGE.postMessage(JSON.stringify({ id, op, ...fields }));
   });
 }
+
+function isPermissionDeniedError(error) {
+  const msg = String(error?.message || error || "");
+  return /permission denied|is not granted|denied/i.test(msg);
+}
+
 BRIDGE?.onMessage?.(text => {
   let message;
   try { message = JSON.parse(text); } catch { return; }
@@ -55,9 +115,32 @@ BRIDGE?.onMessage?.(text => {
   if (message.error) task.reject(new Error(message.error)); else task.resolve(message.value);
 });
 
+function renderCamouflage(kind) {
+  const key = Object.hasOwn(camouflageTemplates, kind) ? kind : "code";
+  const [, lines] = camouflageTemplates[key];
+  const container = byId("camouflage-content");
+  if (!container) return;
+  const code = document.createElement("code");
+  lines.forEach((segments, lineIndex) => {
+    for (const [role, text] of segments) {
+      if (!role) {
+        code.append(text);
+      } else {
+        const span = document.createElement("span");
+        span.className = role === "muted" ? "camo-muted" : "camo-accent";
+        span.textContent = text;
+        code.append(span);
+      }
+    }
+    if (lineIndex < lines.length - 1) code.append("\n");
+  });
+  container.replaceChildren(code);
+}
+
 function useSettings(value) {
   if (!value) return;
   const bounded = (x, min, max, fallback) => typeof x === "number" && Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : fallback;
+  const prevShowCount = config.wereadShowCount;
   config = {
     size: bounded(value.size, 12, 42, defaults.size),
     line: bounded(value.line, 1.1, 3, defaults.line),
@@ -65,6 +148,10 @@ function useSettings(value) {
     font: Object.hasOwn(fonts, value.font) ? value.font : defaults.font,
     customFont: typeof value.customFont === "string" ? value.customFont.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100) : "",
     key: typeof value.key === "string" && value.key.length < 64 ? value.key : defaults.key,
+    camouflage: Object.hasOwn(camouflageTemplates, value.camouflage) ? value.camouflage : defaults.camouflage,
+    autoBossOnBlur: Boolean(value.autoBossOnBlur),
+    autoHideToolbar: Boolean(value.autoHideToolbar),
+    wereadShowCount: value.wereadShowCount === undefined ? defaults.wereadShowCount : Boolean(value.wereadShowCount),
   };
   content.style.setProperty("--reader-size", config.size + "px");
   content.style.setProperty("--reader-line", config.line);
@@ -74,14 +161,22 @@ function useSettings(value) {
   content.style.setProperty("--reader-font", family);
   if (config.color) content.style.setProperty("--reader-fg", config.color);
   else content.style.removeProperty("--reader-fg");
+  document.body.classList.toggle("auto-hide-toolbar", config.autoHideToolbar);
+  renderCamouflage(config.camouflage);
+  if (prevShowCount !== config.wereadShowCount && typeof paintAnnotations === "function") {
+    paintAnnotations();
+  }
   requestAnimationFrame(updatePosition);
 }
+
+renderCamouflage(defaults.camouflage);
 
 const ready = BRIDGE?.postMessage ? rpc("init").then(state => {
   useSettings(state.settings);
   shelf = Array.isArray(state.shelf) ? state.shelf : [];
   annotations = Array.isArray(state.notes) ? state.notes : [];
   for (const position of state.positions ?? []) positions.set(position.book, position);
+  if (typeof initWeReadState === "function") initWeReadState(state);
 }).catch(error => showStatus(error.message)) : Promise.resolve();
 
 function binaryBase64(bytes) {
@@ -151,10 +246,12 @@ async function openFile(name, bytes) {
 async function chooseFile() {
   if (loading) return;
   if (!BRIDGE?.openFile) { byId("file").click(); return; }
+  pickingFile = true;
   try {
     const file = await BRIDGE.openFile({ filters: [{ name: "电子书", extensions: ["txt", "epub"] }] });
     if (file) await openFile(file.name, new Uint8Array(file.data));
   } catch (error) { showStatus(error.message || "无法读取文件。"); }
+  finally { pickingFile = false; }
 }
 byId("file").addEventListener("change", async event => {
   const file = event.target.files[0];
@@ -176,7 +273,10 @@ async function showShelf() {
   body.append(controls, list);
   await ready;
   hint.textContent = shelf.length ? "" : "书架还没有书籍。";
-  for (const item of [...shelf].sort((a, b) => b.created - a.created)) {
+  const sorted = [...shelf].sort((a, b) =>
+    (positions.get(b.id)?.at ?? 0) - (positions.get(a.id)?.at ?? 0) || b.created - a.created
+  );
+  for (const item of sorted) {
     const row = make("div", "", "shelf-row");
     const open = make("button", "", "shelf-book");
     open.setAttribute("aria-label", item.title);
@@ -259,21 +359,40 @@ function keyFrom(event) {
   return [...parts, key].join("+");
 }
 
-function toggleBoss() {
+function enterBoss() {
   const layer = byId("camouflage");
-  if (layer.hidden) {
-    lastFocus = document.activeElement;
-    if (panel.open) panel.close();
-    for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = true;
-    layer.hidden = false;
-    layer.focus({ preventScroll: true });
-  } else {
-    layer.hidden = true;
-    for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = false;
-    const target = lastFocus?.closest("dialog") ? (book ? reading : byId("shelf")) : lastFocus;
-    target?.focus({ preventScroll: true });
-  }
+  if (!layer.hidden) return;
+  lastFocus = document.activeElement;
+  if (typeof hideContextMenu === "function") hideContextMenu();
+  if (typeof hideMarkPopover === "function") hideMarkPopover();
+  if (panel.open) panel.close();
+  for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = true;
+  layer.hidden = false;
+  layer.focus({ preventScroll: true });
 }
+
+function exitBoss() {
+  const layer = byId("camouflage");
+  if (layer.hidden) return;
+  layer.hidden = true;
+  for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = false;
+  const target = lastFocus?.closest("dialog") ? (book ? reading : byId("shelf")) : lastFocus;
+  target?.focus({ preventScroll: true });
+}
+
+function toggleBoss() {
+  if (byId("camouflage").hidden) enterBoss(); else exitBoss();
+}
+
+byId("camouflage-exit")?.addEventListener("click", exitBoss);
+
+window.addEventListener("blur", () => {
+  if (config.autoBossOnBlur && book && !pickingFile) enterBoss();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && config.autoBossOnBlur && book && !pickingFile) enterBoss();
+});
+
 window.addEventListener("keydown", event => {
   if (event.defaultPrevented || event.isComposing || event.target.id === "boss-key") return;
   if (keyFrom(event) !== config.key) return;
@@ -281,7 +400,7 @@ window.addEventListener("keydown", event => {
   if (!event.repeat) toggleBoss();
 });
 
-toolbarAction("settings", () => {
+function openSettingsPanel(focusSection) {
   const body = openPanel("阅读设置");
   const form = make("div", "", "settings-fields");
   function field(text, el) {
@@ -295,12 +414,22 @@ toolbarAction("settings", () => {
   }
   function range(fieldName, title, min, max, step) {
     const input = make("input");
-    Object.assign(input, {type:"number", min, max, step, value:config[fieldName]});
+    Object.assign(input, { type: "number", min, max, step, value: config[fieldName] });
     input.addEventListener("input", () => {
       if (input.value && input.validity.valid) useSettings({ ...config, [fieldName]: Number(input.value) });
     });
     field(title, input);
   }
+  function toggleField(fieldName, title) {
+    const input = make("input");
+    input.type = "checkbox";
+    input.checked = Boolean(config[fieldName]);
+    input.addEventListener("change", () => useSettings({ ...config, [fieldName]: input.checked }));
+    const row = field(title, input);
+    row.classList.add("setting-toggle");
+    return row;
+  }
+
   range("size", "字号（px）", 12, 42, 1);
   range("line", "行距", 1.1, 3, 0.1);
   const font = make("select");
@@ -325,6 +454,17 @@ toolbarAction("settings", () => {
   field("字体颜色", color);
   const reset = make("button", "颜色跟随主题");
   reset.addEventListener("click", () => useSettings({ ...config, color: null }));
+
+  const camoSelect = make("select");
+  for (const [key, [label]] of Object.entries(camouflageTemplates)) camoSelect.add(new Option(label, key));
+  camoSelect.value = config.camouflage;
+  camoSelect.addEventListener("change", () => useSettings({ ...config, camouflage: camoSelect.value }));
+  field("伪装模板", camoSelect);
+
+  toggleField("autoBossOnBlur", "失焦自动伪装");
+  toggleField("autoHideToolbar", "自动隐藏顶部工具栏");
+  toggleField("wereadShowCount", "热门划线显示人数");
+
   const key = make("input");
   key.id = "boss-key";
   key.readOnly = true;
@@ -339,16 +479,100 @@ toolbarAction("settings", () => {
     }
   });
   field("阅读面板老板键", key);
-  const save = make("button", "保存设置");
-  const note = make("p", "全局老板键默认 Ctrl+Alt+R（macOS 为 ⌘+⌥+R），可在 OpenIDEA 按键映射中搜索 Toggle Boss Key 修改。", "hint");
+
+  const wereadSection = make("section", "", "settings-section");
+  wereadSection.append(make("h3", "微信读书书友想法（可选）"));
+  const cookieState = make("p", "", "hint");
+  const refreshCookieLabel = () => {
+    const isSet = typeof isWeReadCookieSet === "function" && isWeReadCookieSet();
+    cookieState.textContent = isSet
+      ? "状态：已配置 Cookie（保存在系统钥匙串，可查看书友想法）。"
+      : "状态：未配置 Cookie（免登录也可查看全书热门划线；配置后可看书友想法）。";
+  };
+  refreshCookieLabel();
+
+  const openWeReadBtn = make("button", "打开微信读书网页版", "primary");
+  openWeReadBtn.addEventListener("click", () => {
+    void rpc("open-weread").catch(error => {
+      cookieMsg.textContent = "无法自动打开浏览器，请手动访问 https://weread.qq.com/（" + error.message + "）。";
+    });
+  });
+
+  const guide = make("details", "", "cookie-guide");
+  guide.open = !isWeReadCookieSet();
+  guide.append(make("summary", "如何获取微信读书 Cookie？（4 步图文指引）"));
+  const steps = make("ol", "", "cookie-steps");
+  for (const text of [
+    "点击下方「打开微信读书网页版」，使用微信扫码登录。",
+    "在浏览器按 F12（macOS 为 ⌘+⌥+I）打开开发者工具，切到「网络（Network）」面板后按 F5 刷新页面。",
+    "点击列表里任意一条 weread.qq.com 请求（如 shelf、bestbookmarks 等），在右侧展开「请求标头（Request Headers）」。",
+    "找到 Cookie 这一行，复制整段内容（带或不带 Cookie: 前缀均可），粘贴到下方输入框并点击「保存 Cookie」。",
+  ]) steps.append(make("li", text));
+  guide.append(steps);
+
+  const cookieInput = make("input");
+  cookieInput.type = "password";
+  cookieInput.placeholder = "粘贴 weread.qq.com 的请求头 Cookie（含 wr_skey）";
+  cookieInput.autocomplete = "off";
+  cookieInput.setAttribute("aria-label", "微信读书 Cookie");
+  const cookieBtns = make("div", "", "note-actions");
+  const saveCookieBtn = make("button", "保存 Cookie");
+  const clearCookieBtn = make("button", "清除 Cookie");
+  const permBtn = make("button", "打开权限设置");
+  const cookieMsg = make("p", "", "hint");
+  cookieMsg.setAttribute("role", "status");
+
+  saveCookieBtn.addEventListener("click", async () => {
+    const val = cookieInput.value.trim();
+    if (!val) { cookieMsg.textContent = "请先粘贴 Cookie。"; return; }
+    saveCookieBtn.disabled = true;
+    try {
+      const res = await rpc("weread-secret-set", { value: val });
+      cookieInput.value = "";
+      if (typeof setWeReadCookieStatus === "function") setWeReadCookieStatus(Boolean(res?.set));
+      refreshCookieLabel();
+      guide.open = false;
+      cookieMsg.textContent = "已安全保存到系统钥匙串。";
+    } catch (error) {
+      cookieMsg.textContent = isPermissionDeniedError(error)
+        ? "未授予 secrets 权限，请点击下方「打开权限设置」授权。"
+        : "保存失败：" + error.message;
+    } finally { saveCookieBtn.disabled = false; }
+  });
+  clearCookieBtn.addEventListener("click", async () => {
+    clearCookieBtn.disabled = true;
+    try {
+      await rpc("weread-secret-set", { value: "" });
+      cookieInput.value = "";
+      if (typeof setWeReadCookieStatus === "function") setWeReadCookieStatus(false);
+      refreshCookieLabel();
+      cookieMsg.textContent = "已清除 Cookie。";
+    } catch (error) {
+      cookieMsg.textContent = "清除失败：" + error.message;
+    } finally { clearCookieBtn.disabled = false; }
+  });
+  permBtn.addEventListener("click", () => {
+    void rpc("open-permissions").catch(error => {
+      cookieMsg.textContent = "请在 OpenIDEA「设置 → 插件 → MoYu Reader」中开启可选权限（" + error.message + "）。";
+    });
+  });
+  const topWeReadActions = make("div", "", "note-actions");
+  topWeReadActions.append(openWeReadBtn, permBtn);
+  cookieBtns.append(saveCookieBtn, clearCookieBtn);
+  wereadSection.append(cookieState, topWeReadActions, guide, cookieInput, cookieBtns, cookieMsg);
+
+  const save = make("button", "保存阅读设置", "primary");
+  const note = make("p", "全局老板键默认 Ctrl+Alt+R（macOS 为 ⌘+⌥+R），可在 OpenIDEA 按键映射中搜索 Toggle Boss Key 修改。阅读区支持 Space/j/k 滚屏，[/] 或 ←/→ 切章。", "hint");
   save.addEventListener("click", async () => {
     try {
       if (BRIDGE?.postMessage) await rpc("settings", { value: config });
       panel.close();
     } catch (error) { note.textContent = error.message; }
   });
-  body.append(form, reset, note, save);
-});
+  body.append(form, reset, save, note, wereadSection);
+  if (focusSection === "weread") cookieInput.focus();
+}
+toolbarAction("settings", () => openSettingsPanel());
 
 function selectMatch(index, start, length) {
   if (!showChapter(index)) return;
@@ -373,7 +597,7 @@ function selectMatch(index, start, length) {
   }
 }
 
-toolbarAction("search", () => {
+function openSearchPanel(initialKeyword = "") {
   const body = openPanel("搜索全书");
   const search = make("search");
   const form = make("div", "", "search-form");
@@ -381,6 +605,7 @@ toolbarAction("search", () => {
   query.type = "search";
   query.placeholder = "输入关键词";
   query.setAttribute("aria-label", "搜索关键词");
+  if (initialKeyword) query.value = initialKeyword;
   const run = make("button", "搜索");
   form.append(query, run);
   const summary = make("p", "", "hint");
@@ -462,4 +687,6 @@ toolbarAction("search", () => {
     event.preventDefault();
     void searchBook();
   });
-});
+  if (initialKeyword.trim()) void searchBook();
+}
+toolbarAction("search", () => openSearchPanel());
