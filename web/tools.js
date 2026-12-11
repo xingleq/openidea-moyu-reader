@@ -81,6 +81,7 @@ const ready = BRIDGE?.postMessage ? rpc("init").then(state => {
   useSettings(state.settings);
   shelf = Array.isArray(state.shelf) ? state.shelf : [];
   annotations = Array.isArray(state.notes) ? state.notes : [];
+  for (const position of state.positions ?? []) positions.set(position.book, position);
 }).catch(error => showStatus(error.message)) : Promise.resolve();
 
 function binaryBase64(bytes) {
@@ -108,6 +109,12 @@ async function addToShelf(name, bytes) {
     }
     await rpc("commit-book", { book: id, value: item });
     shelf.unshift(item);
+    if (book.identity === item.identity) {
+      book.shelfId = id;
+      restoredTop = undefined;
+      queuePosition();
+      flushPosition();
+    }
   } catch (error) {
     try { await rpc("remove-book", { book: id }); } catch { /* Report the original storage error. */ }
     shelf.unshift(item);
@@ -160,15 +167,26 @@ byId("file").addEventListener("change", async event => {
 async function showShelf() {
   const body = openPanel("书架");
   const add = make("button", "打开书籍");
+  add.className = "primary";
   add.addEventListener("click", chooseFile);
   const hint = make("p", "正在读取书架…", "hint");
-  const list = make("div", "", "dialog-list");
-  body.append(add, hint, list);
+  const controls = make("div", "", "panel-controls");
+  const list = make("div", "", "dialog-list panel-results");
+  controls.append(add, hint);
+  body.append(controls, list);
   await ready;
   hint.textContent = shelf.length ? "" : "书架还没有书籍。";
   for (const item of [...shelf].sort((a, b) => b.created - a.created)) {
     const row = make("div", "", "shelf-row");
-    const open = make("button", item.title + (sessionBooks.has(item.id) ? "（本次会话）" : ""));
+    const open = make("button", "", "shelf-book");
+    open.setAttribute("aria-label", item.title);
+    const type = make("span", item.name.toLowerCase().endsWith(".epub") ? "EPUB" : "TXT", "book-format");
+    const meta = positions.get(item.id);
+    const information = make("span", "", "book-details");
+    information.append(make("strong", item.title), make("small",
+      meta ? meta.chapterTitle + " · 第 " + meta.page + " 屏" : sessionBooks.has(item.id) ? "本次会话" : "从章首阅读"));
+    open.append(type, information);
+    if (book?.shelfId === item.id) open.setAttribute("aria-current", "true");
     const remove = make("button", "移除");
     remove.setAttribute("aria-label", "从书架移除 " + item.title);
     row.append(open, remove);
@@ -179,7 +197,8 @@ async function showShelf() {
       hint.textContent = "正在读取书籍…";
       try {
         loadBook(item.name, await readShelfBook(item), item.id);
-        panel.close();
+        if (panel.open) panel.close();
+        if (body.closest(".side-pane")) showToc(false);
         reading.focus({ preventScroll: true });
       } catch (error) { hint.textContent = error.message; }
       finally { loading = false; }
@@ -189,6 +208,8 @@ async function showShelf() {
       try {
         if (!sessionBooks.delete(item.id)) await rpc("remove-book", { book: item.id });
         shelf = shelf.filter(entry => entry.id !== item.id);
+        positions.delete(item.id);
+        if (book?.shelfId === item.id) book.shelfId = undefined;
         row.remove();
         if (!shelf.length) hint.textContent = "书架还没有书籍。";
       } catch (error) { hint.textContent = error.message; remove.disabled = false; }
@@ -197,8 +218,9 @@ async function showShelf() {
 }
 toolbarAction("shelf", showShelf);
 
-toolbarAction("toc", () => {
-  const list = make("div", "", "dialog-list");
+function showToc(focus = true) {
+  if (!book) return;
+  const list = make("div", "", "dialog-list panel-results");
   openPanel("目录").append(list);
   let current;
   book.chapters.forEach(({ title }, index) => {
@@ -208,11 +230,20 @@ toolbarAction("toc", () => {
       current = item;
     }
     item.addEventListener("click", () => {
-      if (showChapter(index)) { panel.close(); reading.focus({ preventScroll: true }); }
+      if (showChapter(index)) {
+        if (panel.open) panel.close();
+        reading.focus({ preventScroll: true });
+      }
     });
     list.append(item);
   });
-  current?.focus();
+  if (focus) current?.focus();
+}
+toolbarAction("toc", showToc);
+document.addEventListener("reader-chapter", () => {
+  const pane = byId("left-pane");
+  if (matchMedia("(min-width: 1000px)").matches && pane.dataset.panel !== "书架" &&
+      (!pane.hidden || !pane.dataset.panel)) showToc(false);
 });
 
 function keyFrom(event) {
@@ -233,12 +264,12 @@ function toggleBoss() {
   if (layer.hidden) {
     lastFocus = document.activeElement;
     if (panel.open) panel.close();
-    for (const element of [toolbar.parentElement, reading, byId("status"), byId("footer")]) element.inert = true;
+    for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = true;
     layer.hidden = false;
     layer.focus({ preventScroll: true });
   } else {
     layer.hidden = true;
-    for (const element of [toolbar.parentElement, reading, byId("status"), byId("footer")]) element.inert = false;
+    for (const element of [toolbar.parentElement, byId("workspace"), byId("status"), byId("footer")]) element.inert = false;
     const target = lastFocus?.closest("dialog") ? (book ? reading : byId("shelf")) : lastFocus;
     target?.focus({ preventScroll: true });
   }
@@ -321,7 +352,7 @@ toolbarAction("settings", () => {
 
 function selectMatch(index, start, length) {
   if (!showChapter(index)) return;
-  panel.close();
+  if (panel.open) panel.close();
   reading.focus({ preventScroll: true });
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
@@ -354,9 +385,16 @@ toolbarAction("search", () => {
   form.append(query, run);
   const summary = make("p", "", "hint");
   summary.setAttribute("role", "status");
-  const list = make("div", "", "dialog-list");
+  const controls = make("div", "", "panel-controls");
+  const list = make("div", "", "dialog-list panel-results");
+  const scope = make("select", "", "search-scope");
+  scope.setAttribute("aria-label", "搜索范围");
+  for (const [label, value] of [["正文", "body"], ["全部", "all"], ["划线", "marks"], ["想法", "thoughts"]]) {
+    scope.add(new Option(label, value));
+  }
   search.append(form);
-  body.append(search, summary, list);
+  controls.append(search, scope, summary);
+  body.append(controls, list);
   query.focus();
   let generation = 0;
   async function searchBook() {
@@ -374,14 +412,18 @@ toolbarAction("search", () => {
     let count = 0;
     let unreadable = 0;
     const limit = 100;
-    for (let index = 0; index < activeBook.chapters.length && count < limit; index++) {
-      if (!panel.open || !list.isConnected || searchGeneration !== generation || book !== activeBook) return;
+    for (let index = 0; (scope.value === "all" || scope.value === "body") && index < (activeBook?.chapters.length ?? 0) && count < limit; index++) {
+      if (!list.isConnected || (list.closest("dialog") && !panel.open) || searchGeneration !== generation || book !== activeBook) return;
       const chapter = activeBook.chapters[index];
       try {
         const chapterText = activeBook.render(chapter, false).textContent;
         for (const hit of chapterText.matchAll(needle)) {
-          const context = chapterText.slice(Math.max(0, hit.index - 16), hit.index + hit[0].length + 25).replace(/\s+/g, " ");
-          const button = make("button", chapter.title + " · " + context);
+          const button = make("button", "", "search-result");
+          const snippet = make("span", "", "result-snippet");
+          const before = chapterText.slice(Math.max(0, hit.index - 24), hit.index).replace(/\s+/g, " ");
+          const after = chapterText.slice(hit.index + hit[0].length, hit.index + hit[0].length + 38).replace(/\s+/g, " ");
+          snippet.append(before, make("mark", hit[0]), after);
+          button.append(make("strong", chapter.title), snippet);
           button.addEventListener("click", () => selectMatch(index, hit.index, hit[0].length));
           list.append(button);
           if (++count === limit) break;
@@ -391,11 +433,30 @@ toolbarAction("search", () => {
       }
       if (index % 4 === 3) await new Promise(resolve => requestAnimationFrame(resolve));
     }
+    if (scope.value !== "body") {
+      for (const note of annotations) {
+        if (count === limit) break;
+        const fields = scope.value === "thoughts" ? [note.thought] :
+          scope.value === "marks" ? [note.quote] : [note.quote, note.thought];
+        let match;
+        const matchedText = fields.find(value => value && (match = value.matchAll(needle).next().value));
+        if (!matchedText) continue;
+        const result = make("button", "", "search-result");
+        const snippet = make("span", "", "result-snippet");
+        snippet.append(matchedText.slice(Math.max(0, match.index - 24), match.index),
+          make("mark", match[0]), matchedText.slice(match.index + match[0].length, match.index + match[0].length + 38));
+        result.append(make("strong", note.title + " · " + note.chapterTitle), snippet);
+        result.addEventListener("click", () => gotoAnnotation(note, summary));
+        list.append(result);
+        count++;
+      }
+    }
     summary.textContent = (count === limit ? "显示前 100 条结果。" : "找到 " + count + " 处。") +
       (unreadable ? " 有 " + unreadable + " 章无法解析。" : "");
   }
   // OpenIDEA's plugin frame allows scripts and blocks native form submission.
   run.addEventListener("click", searchBook);
+  scope.addEventListener("change", () => { if (query.value.trim()) void searchBook(); });
   query.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();

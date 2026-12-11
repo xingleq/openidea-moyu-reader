@@ -6,6 +6,7 @@ const VIEW: &str = "reader";
 const SETTINGS: &str = "reader-settings";
 const BOOK: &str = "book:";
 const NOTE: &str = "note:";
+const POSITION: &str = "position:";
 
 #[derive(Default)]
 pub struct Reader;
@@ -62,9 +63,33 @@ fn process(request: &Value) -> Result<Value, Error> {
             let config = host::storage::get(SETTINGS)?;
             let shelf = stored_entries(BOOK, |key| key.ends_with(":meta"))?;
             let notes = stored_entries(NOTE, |_| true)?;
+            let positions = stored_entries(POSITION, |_| true)?;
             Ok(
-                json!({ "settings": config.and_then(|s| serde_json::from_str::<Value>(&s).ok()), "shelf": shelf, "notes": notes }),
+                json!({ "settings": config.and_then(|s| serde_json::from_str::<Value>(&s).ok()), "shelf": shelf, "notes": notes, "positions": positions }),
             )
+        }
+        "put-position" => {
+            let position = &request["value"];
+            let id = entry_id(&position["book"])?;
+            let at = position["at"].as_u64().ok_or("Invalid reading timestamp")?;
+            if host::storage::get(&format!("{BOOK}{id}:meta"))?.is_none() {
+                return Ok(Value::Null);
+            }
+            let key = format!("{POSITION}{id}");
+            let saved = host::storage::get(&key)?
+                .and_then(|value| serde_json::from_str::<Value>(&value).ok());
+            if saved
+                .and_then(|value| value["at"].as_u64())
+                .is_some_and(|time| time > at)
+            {
+                return Ok(Value::Null);
+            }
+            let data = position.to_string();
+            if data.len() > 4096 {
+                return Err("Invalid reading position".into());
+            }
+            host::storage::set(&key, &data)?;
+            Ok(Value::Null)
         }
         "put-note" => {
             let note = &request["value"];
@@ -118,6 +143,7 @@ fn process(request: &Value) -> Result<Value, Error> {
         "remove-book" => {
             let stem = book_key(request)?;
             host::storage::delete(&format!("{stem}meta"))?;
+            host::storage::delete(&format!("{POSITION}{}", entry_id(&request["book"])?))?;
             for key in host::storage::keys(&stem)? {
                 host::storage::delete(&key)?;
             }

@@ -21,7 +21,7 @@
 cargo test --locked
 openidea-plugin build
 openidea-plugin pack .
-openidea-plugin check xingleq.chapter-reader-0.3.2.oiplugin
+openidea-plugin check xingleq.chapter-reader-0.4.1.oiplugin
 ```
 
 fflate 0.8.2 随包提供，许可证在 `web/vendor/fflate.LICENSE`。
@@ -29,3 +29,5 @@ fflate 0.8.2 随包提供，许可证在 `web/vendor/fflate.LICENSE`。
 ## 本地存储
 
 插件申请 OpenIDEA 的 `storage` 能力，用于保存书架里的本地书籍副本、阅读设置、划线和想法。书籍通过 OpenIDEA 文件选择器打开，搜索与内容解析都在阅读面板完成，无需联网。
+
+插件会记录已存入书架的书籍、章节、屏数、显示行号和原文字符位置。再次打开阅读器会续读最近阅读过的书。宽度或字号变化时优先按原文字位置定位，无文本锚点时按章节滚动比例定位。

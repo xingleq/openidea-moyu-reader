@@ -8,6 +8,7 @@
   <script defer src="./vendor/fflate.js"></script>
   <script defer src="./book.js"></script>
   <script defer src="./reader.js"></script>
+  <script defer src="./progress.js"></script>
   <script defer src="./tools.js"></script>
   <script defer src="./annotations.js"></script>
 </head>
@@ -34,9 +35,16 @@
     <div id="book-title" class="book-title" hidden></div>
   </header>
   <p id="status" role="status">从书架打开本地 TXT 或 EPUB。</p>
-  <main id="reading" aria-label="章节正文" tabindex="0" hidden><article id="content"></article></main>
+  <div id="workspace">
+    <aside id="left-pane" class="side-pane" aria-label="书架与目录" hidden></aside>
+    <main id="reading" aria-label="章节正文" tabindex="0" hidden>
+      <article id="content"></article>
+    </main>
+    <aside id="right-pane" class="side-pane" aria-label="搜索与划线" hidden></aside>
+  </div>
   <footer id="footer" hidden>
     <span id="position"></span>
+    <progress id="chapter-progress" aria-label="本章阅读进度" max="100" value="0"></progress>
     <button id="back-note" type="button" hidden>返回引用处</button>
     <button id="top" type="button">回到章首</button>
     <div id="selection-actions" role="group" aria-label="选中文字的操作" hidden>
@@ -47,7 +55,7 @@
   <input id="file" type="file" accept=".txt,.epub" hidden>
   <dialog id="panel" aria-labelledby="panel-title">
     <div class="panel-header"><h2 id="panel-title"></h2><button id="close" type="button" aria-label="关闭">×</button></div>
-    <div id="panel-body"></div>
+    <div id="panel-body" class="panel-body"></div>
   </dialog>
   <section id="camouflage" aria-label="代码预览" tabindex="0" hidden>
     <pre><code><span>export function</span> groupBy(items, keyOf) {

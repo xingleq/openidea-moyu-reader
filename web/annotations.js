@@ -79,7 +79,9 @@ document.addEventListener("selectionchange", () => {
       const quote = range.toString();
       if (quote.trim()) {
         const start = prefix.toString().length;
-        selectionDraft = {
+        const existing = annotations.find(note => note.book === book.identity &&
+          note.chapter === chapterIndex && note.start === start && note.quote === quote);
+        selectionDraft = existing ?? {
           id: newEntryId(), book: book.identity, title: book.title, fileName: book.fileName,
           size: book.byteLength, shelfId: book.shelfId, chapter: chapterIndex,
           chapterTitle: book.chapters[chapterIndex].title, start, quote,
@@ -151,16 +153,15 @@ async function writeNote(note) {
 }
 
 function editThought(note, after) {
-  const body = openPanel("写想法");
-  const excerpt = make("blockquote", note.quote);
-  excerpt.style.overflowWrap = "anywhere";
-  const label = make("label", "想法");
+  const body = openPanel("划线笔记");
+  const excerpt = make("blockquote", note.quote, "editor-quote");
+  const label = make("label", "想法（可选）");
   label.htmlFor = "thought";
   const input = make("textarea", "", "note-input");
   input.id = "thought";
   input.maxLength = 4000;
   input.value = note.thought;
-  const save = make("button", "保存");
+  const save = make("button", "保存", "primary");
   const notice = make("p", "", "hint");
   notice.setAttribute("role", "status");
   save.addEventListener("click", async () => {
@@ -213,7 +214,7 @@ async function gotoAnnotation(note, status) {
 async function showAnnotations() {
   const body = openPanel("划线和想法");
   await ready;
-  if (!panel.open || byId("panel-title").textContent !== "划线和想法") return;
+  if (!body.isConnected || (body.closest("dialog") && !panel.open) || body.childNodes.length) return;
   const filter = make("select");
   filter.setAttribute("aria-label", "按书籍筛选");
   filter.add(new Option("全部书籍", ""));
@@ -227,7 +228,9 @@ async function showAnnotations() {
   }
   const status = make("p", "", "hint");
   status.setAttribute("role", "status");
-  const list = make("div");
+  const controls = make("div", "", "panel-controls");
+  const list = make("div", "", "panel-results");
+  filter.className = "notes-filter";
   function render() {
     list.replaceChildren();
     status.textContent = groups.size ? "" : "选中正文即可划线或写想法。";
@@ -251,7 +254,15 @@ async function showAnnotations() {
             await rpc("remove-note", { note: note.id });
             annotations = annotations.filter(item => item.id !== note.id);
             paintAnnotations();
-            if (panel.open && list.isConnected) showAnnotations();
+            if (list.isConnected) {
+              const remaining = groups.get(id).filter(item => item.id !== note.id);
+              if (remaining.length) groups.set(id, remaining);
+              else {
+                groups.delete(id);
+                [...filter.options].find(option => option.value === id)?.remove();
+              }
+              render();
+            }
           } catch (error) { status.textContent = error.message; remove.disabled = false; }
         });
         actions.append(jump, edit, remove);
@@ -262,7 +273,9 @@ async function showAnnotations() {
     }
   }
   filter.addEventListener("change", render);
-  body.append(filter, status, list);
+  controls.append(filter, status);
+  body.append(controls, list);
   render();
 }
 toolbarAction("notes", showAnnotations);
+void restoreLastBook();
